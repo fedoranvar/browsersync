@@ -47,7 +47,7 @@ export interface SyncDependencies {
     domainCount: number;
   }>;
   hashCookieMap(cookies: Record<string, SerializedCookie[]>): string;
-  collectLocalStorage?: (whitelistDomains: string[]) => Promise<Record<string, LocalStorageSiteData>>;
+  collectLocalStorage?: (whitelistDomains: string[], scope: string) => Promise<Record<string, LocalStorageSiteData>>;
   hashLocalStorage?: (data: Record<string, LocalStorageSiteData>) => string;
   collectBrowserMeta?: () => Promise<BrowserMeta | undefined>;
   collectLocalBookmarks?: () => Promise<{
@@ -170,7 +170,7 @@ export function createSyncCoordinator(deps: SyncDependencies): SyncCoordinator {
           local.blacklist_domains,
         );
         const localStorageData = deps.collectLocalStorage
-          ? await deps.collectLocalStorage(local.local_storage_domains ?? [])
+          ? await deps.collectLocalStorage(local.local_storage_domains ?? [], makeCacheScopeKey(client.serverUrl, client.clientId))
           : {};
         const hasLocalStorage = Object.keys(localStorageData).length > 0;
         const meta = deps.collectBrowserMeta ? await deps.collectBrowserMeta() : undefined;

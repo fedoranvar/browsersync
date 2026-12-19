@@ -11,6 +11,7 @@ import {
 import {
   clearBookmarksUploadState,
   clearSlotBinding,
+  CONNECTION_KEY,
   getLocalState,
   getSyncSettings,
   saveLocalState,
@@ -121,10 +122,17 @@ export default defineBackground(() => {
   void ensureAlarm();
 
   browser.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes[CONNECTION_KEY]) {
+      invalidateUploads();
+      void reconcileConnectionAndSlot0().catch(() => {});
+      return;
+    }
     if (areaName !== 'sync') return;
 
     if (changes.server_url || changes.root_key) {
       void (async () => {
+        const activeConnection = await browser.storage.local.get(CONNECTION_KEY);
+        if (activeConnection[CONNECTION_KEY]) return;
         const [sync, local] = await Promise.all([getSyncSettings(), getLocalState()]);
         const nextScope = tryGetScope(sync.server_url, sync.root_key);
         const oldUrl = changes.server_url ? changes.server_url.oldValue : sync.server_url;

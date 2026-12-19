@@ -92,7 +92,7 @@ const App: React.FC = () => {
         setScreen('setup');
         return true;
       }
-      if (err.code === 'client_unauthorized') {
+      if (err.code === 'client_unauthorized' || err.code === 'device_unauthorized') {
         setAuthStatus('unauthorized');
         setAuthMessage(err.message);
         setScreen('setup');
@@ -135,7 +135,7 @@ const App: React.FC = () => {
         setAuthMessage(null);
 
         const syncedLocalStorageDomains = res.meta.local_storage_domains ?? [];
-        await saveLocalState({ local_storage_domains: syncedLocalStorageDomains });
+        await saveLocalState({ local_storage_domains: syncedLocalStorageDomains, local_storage_scope: makeCacheScopeKey(targetClient.serverUrl, targetClient.clientId) });
         await recordSyncedSlot0Version(targetClient.serverUrl, targetClient.clientId, res.slot0Version);
         setLocalState((prev) => ({
           ...prev,
@@ -187,6 +187,11 @@ const App: React.FC = () => {
       setSyncError(null);
       try {
         const c = new CloudCookieClient(url, key);
+        // Authenticate before binding a new account or clearing the old context.
+        await c.listSlots();
+        ++revalidateSeqRef.current;
+        setRevalidating(false);
+        setForceRefreshing(false);
         const prevSync = await getSyncSettings();
         let prevNormalizedUrl = '';
         try {
@@ -203,11 +208,23 @@ const App: React.FC = () => {
           await browser.runtime.sendMessage({ type: 'INVALIDATE_UPLOADS' }).catch(() => {});
           await clearSlotBinding();
           await clearBookmarksUploadState();
+          await saveLocalState({
+            local_storage_domains: [],
+            local_storage_scope: null,
+            local_storage_cache: {},
+            auto_upload_enabled: false,
+            bookmarks_upload_enabled: false,
+            bookmarks_dirty: false,
+            blacklist_domains: [],
+          });
           setLocalState(await getLocalState());
           setUploadBanner(null);
           effectiveUsingSlot = null;
         }
 
+        if (!prevSync.root_key) {
+          await saveLocalState({ auto_upload_enabled: false, bookmarks_upload_enabled: false });
+        }
         await saveSyncSettings({ server_url: c.serverUrl, root_key: key });
         setSyncSettings({ server_url: c.serverUrl, root_key: key });
 
@@ -223,7 +240,7 @@ const App: React.FC = () => {
         setAuthStatus('idle');
 
         const syncedLocalStorageDomains = res.meta.local_storage_domains ?? [];
-        await saveLocalState({ local_storage_domains: syncedLocalStorageDomains });
+        await saveLocalState({ local_storage_domains: syncedLocalStorageDomains, local_storage_scope: makeCacheScopeKey(c.serverUrl, c.clientId) });
         await recordSyncedSlot0Version(c.serverUrl, c.clientId, res.slot0Version);
         setLocalState(await getLocalState());
 
@@ -244,7 +261,7 @@ const App: React.FC = () => {
         if (err instanceof ApiError) {
           if (err.code === 'client_pending_approval') {
             setAuthStatus('pending');
-          } else if (err.code === 'client_unauthorized') {
+          } else if (err.code === 'client_unauthorized' || err.code === 'device_unauthorized') {
             setAuthStatus('unauthorized');
           } else if (err.code === 'client_revoked') {
             setAuthStatus('revoked');
@@ -409,7 +426,7 @@ const App: React.FC = () => {
     setLocalState(await getLocalState());
     setUploadBanner(null);
     setScreen('main');
-    void triggerUploadNow();
+    if ((await getLocalState()).auto_upload_enabled) void triggerUploadNow();
   };
 
   const handleCreateSlot = async (name: string, customSlotId?: number) => {
@@ -437,7 +454,7 @@ const App: React.FC = () => {
     setLocalState(await getLocalState());
     setUploadBanner(null);
     setScreen('main');
-    void triggerUploadNow();
+    if ((await getLocalState()).auto_upload_enabled) void triggerUploadNow();
   };
 
   const handleSaveLocalSettings = async (patch: Partial<LocalState>) => {
@@ -457,7 +474,7 @@ const App: React.FC = () => {
       meta: updatedMeta,
       slot0Version,
     });
-    await saveLocalState({ local_storage_domains: updatedMeta.local_storage_domains ?? [] });
+    await saveLocalState({ local_storage_domains: updatedMeta.local_storage_domains ?? [], local_storage_scope: makeCacheScopeKey(client.serverUrl, client.clientId) });
     await recordSyncedSlot0Version(client.serverUrl, client.clientId, slot0Version);
     setLocalState(await getLocalState());
   };

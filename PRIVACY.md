@@ -1,6 +1,6 @@
 # Privacy Policy for CloudCookie
 
-**Last Updated:** December 4, 2026
+**Last Updated:** December 19, 2026 (BrowserSync fork)
 
 This Privacy Policy describes how the **CloudCookie** browser extension ("CloudCookie", "we", "our") accesses, processes, stores, and transmits user data. CloudCookie is an open-source, end-to-end encrypted synchronization extension for browser cookies, optional `localStorage`, and optional bookmarks.
 
@@ -36,7 +36,7 @@ CloudCookie accesses only the data required to provide its synchronization featu
 - When uploading a cookie slot, CloudCookie includes basic browser environment metadata inside the encrypted slot payload (`user_agent`, `user_agent_data`, `platform`, `language`, `languages`, `timezone`, and `extension_version`) to help identify the browser profile/environment across devices.
 
 ### 2.5 Configuration and Sync State
-- **Server URL & Root Key:** Your configured `server_url` and 256-bit `root_key` (`e2e_key`) are stored in `browser.storage.sync` (so your browser account can optionally sync your connection settings across profiles).
+- **Server URL & Root Key:** Your configured `server_url` and 256-bit `root_key` (`e2e_key`) are stored in `browser.storage.local` for new connections. Legacy `browser.storage.sync` settings are read for migration; old replicated keys are not automatically removed. An independent device signing seed is generated in local extension storage and only its public key and signatures leave the installation.
 - **Local State:** Your assigned slot index, slot name, sync interval, domain blacklist, opt-in `localStorage` cache, and last sync status/timestamps are stored strictly locally in `browser.storage.local`.
 
 ---
@@ -44,7 +44,7 @@ CloudCookie accesses only the data required to provide its synchronization featu
 ## 3. How Data Is Encrypted and Transmitted
 
 1. **Client-Side Encryption:** Before any cookies, `localStorage` snapshots, bookmarks, or slot metadata leave your browser, CloudCookie derives keys locally using HKDF-SHA256 from your `root_key` and encrypts the payload using **XAES-256-GCM**.
-2. **Server Authentication:** Requests to the sync server are authenticated using a derived `client_id` and stateless **Ed25519** signatures. The server never receives your `root_key` or encryption keys and cannot decrypt your stored payloads.
+2. **Server Authentication:** Requests to the sync server are authenticated using a derived `client_id` and **Ed25519** signatures. Managed accounts additionally require a registered, non-revoked device signature on every request. The server never receives your `root_key` or encryption keys and cannot decrypt your stored payloads.
 3. **Destination:** Encrypted blobs are transmitted solely via HTTPS/HTTP to the `server_url` you configure:
    - **Self-Hosted Server:** If you run your own `cloudcookie-server`, all encrypted data stays on infrastructure you control.
    - **Official Demo Server (`https://cloudcookie.sagan.me`):** Offered optionally in the server dropdown strictly for demonstration, evaluation, and testing. The server stores only opaque encrypted blobs, derived `client_id` values, slot numbers, version numbers, timestamps, and transient IP addresses in memory for rate limiting. Stored data on the demo server may be deleted or flushed at any time without prior notice.

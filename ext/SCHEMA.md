@@ -2,9 +2,10 @@
 
 ## Browser Storage Separation
 
-- **`browser.storage.sync`** (synced across Chrome profiles signed into the same account):
-  - `server_url`: string (origin only, e.g. `https://cookie.example.com`)
-  - `root_key`: string (64-char lowercase hex `K_root`)
+- **`browser.storage.local`** in BrowserSync stage 1:
+  - `browsersync_connection`: `{server_url, root_key}`. The URL is origin-only, root key is 64 lowercase hex characters. New connections are stored locally.
+  - `browsersync_device_seed`: independent 32-byte Ed25519 seed in lowercase hex, generated per browser installation, never synced. Public key is shown in connection setup for admin registration.
+- **`browser.storage.sync`**: legacy `server_url` and `root_key` are read as migration fallback until a connection is saved locally. Existing replicated keys are not automatically deleted; migrate other installations and verify recovery first. Slot 0 version hints remain synced.
 
 - **`browser.storage.local`** (strictly local to each browser instance):
   - `using_slot`: `number | null` (the slot index `>= 1` owned by this browser instance)
@@ -16,7 +17,7 @@
   - `bookmarks_upload_enabled`: `boolean` (default `false`; opt-in because Chrome/Firefox accounts usually sync bookmarks automatically)
   - `last_bookmarks_upload_hash`, `last_bookmarks_upload_at`, `last_bookmarks_upload_status`, `last_bookmarks_upload_error`, `last_bookmarks_slot_version`, `last_bookmarks_count`, `last_bookmarks_folder_count`
   - `local_storage_domains`: `string[]` (cached mirror of `Slot0Payload.local_storage_domains` for content scripts)
-  - `local_storage_cache`: `Record<string, { updated_at: number; serialized: string; data: Record<string, string> }>` (per-origin `localStorage` snapshots collected by the content script)
+  - `local_storage_scope`: namespace for the local whitelist. `local_storage_cache:<scope>` holds hostname-keyed snapshots for that namespace; uploads require the selected slot scope and whitelist scope to match. The legacy unscoped cache is excluded from new uploads.
 
 ---
 

@@ -183,3 +183,17 @@ describe('slot0Sync', () => {
     assert.deepEqual(localDomains.local_storage_domains, ['a.com', 'b.com']);
   });
 });
+
+it('separates the LocalStorage whitelist scope even when two accounts use the same hostname', async () => {
+  const localStorage = createMemoryStorage();
+  const syncStorage = createMemoryStorage();
+  const a = createMockClient({clientId: 'account-a', version: 1, domains: ['same.example.test']});
+  const b = createMockClient({clientId: 'account-b', version: 1, domains: ['same.example.test']});
+  await syncSlot0WithClient(a.client, {localStorage, syncStorage});
+  const scopeA = (await localStorage.get('local_storage_scope')).local_storage_scope;
+  assert.equal(scopeA, makeCacheScopeKey(a.client.serverUrl, a.client.clientId));
+  await syncSlot0WithClient(b.client, {localStorage, syncStorage});
+  const scopeB = (await localStorage.get('local_storage_scope')).local_storage_scope;
+  assert.equal(scopeB, makeCacheScopeKey(b.client.serverUrl, b.client.clientId));
+  assert.notEqual(scopeA, scopeB);
+});

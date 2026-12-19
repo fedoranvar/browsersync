@@ -59,6 +59,7 @@ fn setup_app_with_public_mode(
     );
     let admin_token = "test-admin-secret-token-12345".to_string();
     let state = AppState {
+        allow_legacy_clients: true,
         storage,
         admin_token: Arc::new(admin_token.clone()),
         auto_register_pending,
@@ -343,7 +344,8 @@ async fn test_multi_slot_cas_delete_and_admin_flow() {
     assert_eq!(status, StatusCode::OK);
     let ver = body["version"].as_u64().unwrap();
     assert_eq!(ver, 1);
-    let decrypted = decrypt_payload(&root_key, 1, ver, body["encrypted"].as_str().unwrap()).unwrap();
+    let decrypted =
+        decrypt_payload(&root_key, 1, ver, body["encrypted"].as_str().unwrap()).unwrap();
     assert_eq!(decrypted, cookies);
 
     // 5b. List slots -> returns slot 0 and slot 1 metadata
@@ -429,7 +431,10 @@ async fn test_auth_window_300s_and_optional_nonce_cache() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "client_id": client_id }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     let enc = encrypt_payload(&root_key, 0, 1, b"hello").unwrap();
     let req = Request::builder()
@@ -438,7 +443,10 @@ async fn test_auth_window_300s_and_optional_nonce_cache() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(signed_update_body(&root_key, 0, 0, &enc)))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // 200s old timestamp is within 300s window -> 200 OK
     let req = Request::builder()
@@ -447,7 +455,10 @@ async fn test_auth_window_300s_and_optional_nonce_cache() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(signed_get_body(&root_key, 0, -200)))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // 350s old timestamp on update (even with expected_version=0 after delete) -> 401 timestamp_expired
     let req = Request::builder()
@@ -526,7 +537,10 @@ async fn test_per_client_slot_and_storage_quotas() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "client_id": client_id }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // Slot 0 (~60 chars base64) -> OK
     let enc0 = encrypt_payload(&root_key, 0, 1, b"abc").unwrap();
@@ -536,7 +550,10 @@ async fn test_per_client_slot_and_storage_quotas() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(signed_update_body(&root_key, 0, 0, &enc0)))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // Slot 1 (~60 chars base64) -> OK
     let enc1 = encrypt_payload(&root_key, 1, 1, b"def").unwrap();
@@ -546,7 +563,10 @@ async fn test_per_client_slot_and_storage_quotas() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(signed_update_body(&root_key, 1, 0, &enc1)))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // Slot 2 exceeds max_slots_per_client (2) -> 403 max_slots_exceeded
     let enc2 = encrypt_payload(&root_key, 2, 1, b"ghi").unwrap();
@@ -575,8 +595,7 @@ async fn test_per_client_slot_and_storage_quotas() {
 
 #[tokio::test]
 async fn test_public_mode_auto_approves_new_clients_and_respects_revocation() {
-    let (app, _dir, admin_token) =
-        setup_app_with_public_mode(true, true, 0, false, None, None);
+    let (app, _dir, admin_token) = setup_app_with_public_mode(true, true, 0, false, None, None);
     let root_key = generate_root_key().unwrap();
     let client_id = derive_client_id(&root_key).unwrap();
 
@@ -630,8 +649,7 @@ async fn test_public_mode_auto_approves_new_clients_and_respects_revocation() {
 
 #[tokio::test]
 async fn test_root_get_help_and_embedded_admin_html() {
-    let (app, _dir, _admin_token) =
-        setup_app_with_public_mode(true, true, 0, false, None, None);
+    let (app, _dir, _admin_token) = setup_app_with_public_mode(true, true, 0, false, None, None);
 
     // GET / returns plain text help
     let req = Request::builder()
@@ -646,7 +664,10 @@ async fn test_root_get_help_and_embedded_admin_html() {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(ct.starts_with("text/plain"), "unexpected content-type: {ct}");
+    assert!(
+        ct.starts_with("text/plain"),
+        "unexpected content-type: {ct}"
+    );
     let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(body_bytes.to_vec()).unwrap();
     assert!(text.contains("CloudCookie Server"));
@@ -707,7 +728,10 @@ async fn test_root_get_help_and_embedded_admin_html() {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(ct.starts_with("image/svg+xml"), "unexpected content-type: {ct}");
+    assert!(
+        ct.starts_with("image/svg+xml"),
+        "unexpected content-type: {ct}"
+    );
     let svg_bytes = res.into_body().collect().await.unwrap().to_bytes();
     let svg = String::from_utf8(svg_bytes.to_vec()).unwrap();
     assert!(svg.contains("<svg"));
@@ -715,8 +739,7 @@ async fn test_root_get_help_and_embedded_admin_html() {
 
 #[tokio::test]
 async fn test_private_mode_disables_registration_until_admin_registers() {
-    let (app, _dir, admin_token) =
-        setup_app_with_public_mode(false, false, 0, false, None, None);
+    let (app, _dir, admin_token) = setup_app_with_public_mode(false, false, 0, false, None, None);
     let root_key = generate_root_key().unwrap();
     let client_id = derive_client_id(&root_key).unwrap();
 
@@ -803,8 +826,7 @@ fn test_advisory_file_lock_prevents_concurrent_instances() {
 
 #[tokio::test]
 async fn test_conditional_get_if_none_match_version() {
-    let (app, _dir, _admin_token) =
-        setup_app_with_public_mode(true, true, 0, false, None, None);
+    let (app, _dir, _admin_token) = setup_app_with_public_mode(true, true, 0, false, None, None);
     let root_key = generate_root_key().unwrap();
 
     // Upload slot 1 (version 1)
@@ -895,7 +917,9 @@ async fn test_admin_update_client_label() {
         .uri(format!("/admin/clients/{client_id}"))
         .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "label": "  Work Laptop  " }).to_string()))
+        .body(Body::from(
+            json!({ "label": "  Work Laptop  " }).to_string(),
+        ))
         .unwrap();
     let (status, body) = json_response(app.clone().oneshot(req).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
@@ -948,11 +972,9 @@ async fn test_admin_update_client_label() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-
 #[tokio::test]
 async fn test_rate_limit_per_client_id_isolated_behind_proxy_and_health_exempt() {
-    let (app, _dir, _admin_token) =
-        setup_app_with_public_mode(false, true, 2, false, None, None);
+    let (app, _dir, _admin_token) = setup_app_with_public_mode(false, true, 2, false, None, None);
     let key_a = generate_root_key().unwrap();
     let key_b = generate_root_key().unwrap();
 
@@ -1014,11 +1036,11 @@ async fn test_rate_limit_per_client_id_isolated_behind_proxy_and_health_exempt()
 #[tokio::test]
 async fn test_rate_limit_invalid_signature_cannot_lock_out_victim_client_id() {
     let dir = TempDir::new().expect("tempdir");
-    let storage = Arc::new(
-        Storage::load_or_init(dir.path().to_path_buf(), 100, 16, None, None).unwrap(),
-    );
+    let storage =
+        Arc::new(Storage::load_or_init(dir.path().to_path_buf(), 100, 16, None, None).unwrap());
     let admin_token = "test-admin-secret-token-12345".to_string();
     let state = AppState {
+        allow_legacy_clients: true,
         storage,
         admin_token: Arc::new(admin_token.clone()),
         auto_register_pending: false,
@@ -1035,7 +1057,11 @@ async fn test_rate_limit_invalid_signature_cannot_lock_out_victim_client_id() {
     let victim_id = derive_client_id(&victim_key).unwrap();
 
     // Attacker sends forged-signature requests targeting victim_id from 203.0.113.9
-    for expected in [StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS] {
+    for expected in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
         let bad_body = json!({
             "action": "get",
             "client_id": victim_id,
@@ -1071,11 +1097,11 @@ async fn test_rate_limit_invalid_signature_cannot_lock_out_victim_client_id() {
 #[tokio::test]
 async fn test_rate_limit_trusted_proxy_headers_on_admin_routes() {
     let dir = TempDir::new().expect("tempdir");
-    let storage = Arc::new(
-        Storage::load_or_init(dir.path().to_path_buf(), 100, 16, None, None).unwrap(),
-    );
+    let storage =
+        Arc::new(Storage::load_or_init(dir.path().to_path_buf(), 100, 16, None, None).unwrap());
     let admin_token = "test-admin-secret-token-12345".to_string();
     let state = AppState {
+        allow_legacy_clients: true,
         storage,
         admin_token: Arc::new(admin_token.clone()),
         auto_register_pending: false,
@@ -1089,7 +1115,11 @@ async fn test_rate_limit_trusted_proxy_headers_on_admin_routes() {
     let app = build_router_with_trusted_proxies(state, 2, trusted);
 
     // X-Forwarded-For client 1: 2 OK, 3rd -> 429 with Retry-After
-    for expected in [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+    for expected in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
         let req = Request::builder()
             .method("GET")
             .uri("/admin/clients")
@@ -1116,7 +1146,11 @@ async fn test_rate_limit_trusted_proxy_headers_on_admin_routes() {
     assert_eq!(status, StatusCode::OK);
 
     // CF-Connecting-IP also respected
-    for expected in [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+    for expected in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
         let req = Request::builder()
             .method("GET")
             .uri("/admin/clients")
@@ -1153,8 +1187,7 @@ fn decode_binary_frame(body: &[u8]) -> (Value, Vec<u8>) {
 #[tokio::test]
 async fn test_binary_transport_mode_and_json_interop() {
     const BINARY_MIME: &str = "application/vnd.cloudcookie.v1+bin";
-    let (app, _dir, _admin_token) =
-        setup_app_with_public_mode(true, true, 0, false, None, None);
+    let (app, _dir, _admin_token) = setup_app_with_public_mode(true, true, 0, false, None, None);
     let root_key = generate_root_key().unwrap();
     let client_id = derive_client_id(&root_key).unwrap();
 
@@ -1178,7 +1211,10 @@ async fn test_binary_transport_mode_and_json_interop() {
         .method("POST")
         .uri("/")
         .header(header::CONTENT_TYPE, BINARY_MIME)
-        .header(header::ACCEPT, format!("{BINARY_MIME}, application/json;q=0.9"))
+        .header(
+            header::ACCEPT,
+            format!("{BINARY_MIME}, application/json;q=0.9"),
+        )
         .body(Body::from(frame))
         .unwrap();
     let (status, body) = json_response(app.clone().oneshot(req).await.unwrap()).await;
@@ -1192,13 +1228,20 @@ async fn test_binary_transport_mode_and_json_interop() {
         .method("POST")
         .uri("/")
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, format!("{BINARY_MIME}, application/json;q=0.9"))
+        .header(
+            header::ACCEPT,
+            format!("{BINARY_MIME}, application/json;q=0.9"),
+        )
         .body(Body::from(signed_get_body(&root_key, 2, 0)))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
-        res.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
+        res.headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         BINARY_MIME
     );
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -1248,4 +1291,323 @@ async fn test_binary_transport_mode_and_json_interop() {
     let (status, body) = json_response(app.clone().oneshot(req).await.unwrap()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_binary_frame");
+}
+
+async fn account_request(
+    app: &Router,
+    path: &str,
+    body: Value,
+    admin: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = admin {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    json_response(
+        app.clone()
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+fn with_device(body: &str, device: &ring::signature::Ed25519KeyPair) -> Value {
+    use cloudcookie_server::crypto::hex_encode;
+    use ring::signature::KeyPair;
+    let mut body: Value = serde_json::from_str(body).unwrap();
+    let message = format!(
+        "browsersync-device-v1:{}:{}",
+        body["client_id"].as_str().unwrap(),
+        body["signature"].as_str().unwrap()
+    );
+    body["device_id"] = json!(hex_encode(device.public_key().as_ref()));
+    body["device_signature"] = json!(hex_encode(device.sign(message.as_bytes()).as_ref()));
+    body
+}
+
+#[tokio::test]
+async fn test_managed_accounts_device_registration_isolation_revocation_and_restart() {
+    use cloudcookie_server::crypto::hex_encode;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let dir = TempDir::new().unwrap();
+    let admin = "synthetic-admin";
+    let open = |allow_legacy_clients| {
+        build_router(
+            AppState {
+                storage: Arc::new(
+                    Storage::load_or_init(dir.path().to_path_buf(), 100, 16, None, None).unwrap(),
+                ),
+                admin_token: Arc::new(admin.to_string()),
+                auto_register_pending: false,
+                public_mode: false,
+                max_body_bytes: 1024 * 1024,
+                auth_window_secs: 300,
+                enable_nonce_cache: false,
+                allow_legacy_clients,
+                nonce_cache: NonceCache::new(),
+            },
+            0,
+        )
+    };
+    let app = open(false);
+    let root_a = generate_root_key().unwrap();
+    let root_b = generate_root_key().unwrap();
+    let client_a = derive_client_id(&root_a).unwrap();
+    let client_b = derive_client_id(&root_b).unwrap();
+    let device_a = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
+    let device_b = Ed25519KeyPair::from_seed_unchecked(&[12; 32]).unwrap();
+    let device_c = Ed25519KeyPair::from_seed_unchecked(&[13; 32]).unwrap();
+    let id_a = hex_encode(device_a.public_key().as_ref());
+    let id_b = hex_encode(device_b.public_key().as_ref());
+    let id_c = hex_encode(device_c.public_key().as_ref());
+
+    let (status, _) = account_request(
+        &app,
+        "/admin/accounts",
+        json!({"client_id": client_a}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, resp) = account_request(
+        &app,
+        "/admin/accounts",
+        json!({"client_id": client_a, "label":"A"}),
+        Some(admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let account_a = resp["account"]["account_id"].as_str().unwrap().to_string();
+    let (status, resp) = account_request(
+        &app,
+        "/admin/accounts",
+        json!({"client_id": client_b, "label":"B"}),
+        Some(admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let account_b = resp["account"]["account_id"].as_str().unwrap().to_string();
+    assert_ne!(account_a, account_b);
+    let path_a = format!("/admin/accounts/{account_a}/devices");
+    let path_b = format!("/admin/accounts/{account_b}/devices");
+    for (path, id) in [(&path_a, &id_a), (&path_a, &id_b), (&path_b, &id_c)] {
+        let (status, _) = account_request(&app, path, json!({"device_id": id}), Some(admin)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let original = signed_list_body(&root_a);
+    let (status, _) =
+        account_request(&app, "/", serde_json::from_str(&original).unwrap(), None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "root key alone must not bypass device approval"
+    );
+    let (status, _) = account_request(&app, "/", with_device(&original, &device_c), None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "device registered to another account"
+    );
+    let mut forged = with_device(&original, &device_c);
+    forged["device_id"] = json!(id_a);
+    let (status, _) = account_request(&app, "/", forged, None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "registered public ID alone is insufficient"
+    );
+
+    let encrypted = encrypt_payload(&root_a, 1, 1, b"synthetic snapshot A").unwrap();
+    let update = with_device(&signed_update_body(&root_a, 1, 0, &encrypted), &device_a);
+    let (status, _) = account_request(&app, "/", update.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, resp) = account_request(&app, "/", update, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(resp["error"], "nonce_replayed");
+    let (status, resp) = account_request(
+        &app,
+        "/",
+        with_device(&signed_get_body(&root_a, 1, 0), &device_b),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["encrypted"], encrypted);
+    let (status, _) = account_request(
+        &app,
+        "/",
+        with_device(&signed_get_body(&root_b, 1, 0), &device_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Binary framing uses the same authorization gate as JSON.
+    let raw = encrypt_payload_bytes(&root_a, 2, 1, b"synthetic binary snapshot").unwrap();
+    let ts = Utc::now().timestamp();
+    let nonce = generate_request_nonce().unwrap();
+    let sig = sign_request_bytes(&root_a, "update", "2", Some(0), ts, &nonce, &raw).unwrap();
+    let meta = with_device(&json!({"client_id":client_a,"action":"update","slot":2,"expected_version":0,"timestamp":ts,"nonce":nonce,"signature":sig}).to_string(), &device_b);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(header::CONTENT_TYPE, "application/vnd.cloudcookie.v1+bin")
+        .body(Body::from(encode_binary_frame(&meta, &raw)))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let (status, _) = account_request(
+        &app,
+        &format!("{path_a}/{id_a}/revoke"),
+        json!({}),
+        Some(admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for body in [
+        signed_list_body(&root_a),
+        signed_get_body(&root_a, 1, 0),
+        signed_update_body(&root_a, 1, 1, &encrypted),
+        signed_delete_body(&root_a, Some(1)),
+    ] {
+        let (status, _) = account_request(&app, "/", with_device(&body, &device_a), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, _) = account_request(&app, &path_a, json!({"device_id": id_a}), Some(admin)).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "revoked keys cannot be re-enrolled"
+    );
+    let (status, _) = account_request(
+        &app,
+        "/",
+        with_device(&signed_list_body(&root_a), &device_b),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    drop(app);
+
+    let app = open(true); // Compatibility mode must never downgrade adopted accounts.
+    let (status, _) = account_request(
+        &app,
+        "/",
+        serde_json::from_str(&signed_list_body(&root_a)).unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = account_request(
+        &app,
+        "/",
+        with_device(&signed_list_body(&root_a), &device_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = account_request(
+        &app,
+        "/",
+        with_device(&signed_list_body(&root_a), &device_b),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_adoption_preserves_legacy_slots_and_blocks_legacy_access() {
+    use cloudcookie_server::crypto::hex_encode;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let (app, _dir, admin) = setup_app(false, 0, false, None, None);
+    let root = generate_root_key().unwrap();
+    let client = derive_client_id(&root).unwrap();
+    let (status, _) = account_request(
+        &app,
+        "/admin/clients",
+        json!({"client_id": client}),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let encrypted = encrypt_payload(&root, 1, 1, b"legacy ciphertext").unwrap();
+    let (status, _) = account_request(
+        &app,
+        "/",
+        serde_json::from_str(&signed_update_body(&root, 1, 0, &encrypted)).unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, created) = account_request(
+        &app,
+        "/admin/accounts",
+        json!({"client_id": client}),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let account = created["account"]["account_id"].as_str().unwrap();
+    let (_, repeated) = account_request(
+        &app,
+        "/admin/accounts",
+        json!({"client_id": client}),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(created["account"], repeated["account"]);
+    let (status, _) = account_request(
+        &app,
+        "/",
+        serde_json::from_str(&signed_get_body(&root, 1, 0)).unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let device = Ed25519KeyPair::from_seed_unchecked(&[14; 32]).unwrap();
+    let path = format!("/admin/accounts/{account}/devices");
+    let (status, _) = account_request(
+        &app,
+        &path,
+        json!({"device_id": hex_encode(device.public_key().as_ref())}),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, resp) = account_request(
+        &app,
+        "/",
+        with_device(&signed_get_body(&root, 1, 0), &device),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["encrypted"], encrypted);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri(format!("/admin/clients/{client}"))
+        .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let req = Request::builder()
+        .method("GET")
+        .uri(&path)
+        .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, devices) = json_response(app.clone().oneshot(req).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 1);
 }

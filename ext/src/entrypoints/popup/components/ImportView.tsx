@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import browser from 'webextension-polyfill';
 import { ApiError, CloudCookieClient } from '../../../lib/api';
-import type { CachedSlotEntry } from '../../../lib/cache';
+import { makeCacheScopeKey, type CachedSlotEntry } from '../../../lib/cache';
 import {
   COOKIE_EXPORT_FORMATS,
   collectCookiesForDomains,
@@ -55,6 +55,7 @@ async function copyTextToClipboard(text: string): Promise<void> {
 const EMPTY_BLACKLIST: string[] = [];
 
 export const ImportView: React.FC<ImportViewProps> = ({
+  client,
   meta,
   serverSlots,
   cachedSlots,
@@ -104,7 +105,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
     const [cookieRes, localStorageData] = await Promise.all([
       collectLocalCookies(blacklistDomains),
       localStorageDomains.length > 0
-        ? collectLocalStorageForUpload(localStorageDomains).catch(() => ({}))
+        ? collectLocalStorageForUpload(localStorageDomains, makeCacheScopeKey(client.serverUrl, client.clientId)).catch(() => ({}))
         : Promise.resolve({}),
     ]);
     const selfEntry = meta.slots[String(currentSlot)];
@@ -119,7 +120,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
       cookies: cookieRes.cookies,
       ...(Object.keys(localStorageData).length > 0 ? { local_storage: localStorageData } : {}),
     };
-  }, [blacklistDomains, currentSlot, meta]);
+  }, [blacklistDomains, client, currentSlot, meta]);
 
   const loadSlot = useCallback(
     async (slot: number) => {

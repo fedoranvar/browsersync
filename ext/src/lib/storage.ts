@@ -1,13 +1,38 @@
 import browser from 'webextension-polyfill';
 import { normalizeServerUrl } from './api';
+import { generateRootKey, isValidRootKey } from './crypto';
 import { DEFAULT_LOCAL_STATE, type LocalState, type SyncSettings } from './types';
 
 const SYNC_KEYS: (keyof SyncSettings)[] = ['server_url', 'root_key'];
 const SYNC_SLOT0_VERSIONS_KEY = 'slot0_versions';
 const LOCAL_KEYS: (keyof LocalState)[] = Object.keys(DEFAULT_LOCAL_STATE) as (keyof LocalState)[];
 
+export const CONNECTION_KEY = 'browsersync_connection';
+const DEVICE_SEED_KEY = 'browsersync_device_seed';
+
+export async function getDeviceSeed(): Promise<string | undefined> {
+  const result = await browser.storage.local.get(DEVICE_SEED_KEY);
+  const seed = result[DEVICE_SEED_KEY];
+  return typeof seed === 'string' && isValidRootKey(seed) ? seed : undefined;
+}
+
+export async function ensureDeviceSeed(): Promise<string> {
+  const existing = await getDeviceSeed();
+  if (existing) return existing;
+  return rotateDeviceSeed();
+}
+
+export async function rotateDeviceSeed(): Promise<string> {
+  const seed = generateRootKey();
+  await browser.storage.local.set({ [DEVICE_SEED_KEY]: seed });
+  return seed;
+}
+
 export async function getSyncSettings(): Promise<SyncSettings> {
-  const result = await browser.storage.sync.get(SYNC_KEYS);
+  const local = await browser.storage.local.get(CONNECTION_KEY);
+  // Read upstream settings for migration. New connections are installation-local.
+  const stored = local[CONNECTION_KEY];
+  const result = stored && typeof stored === 'object' ? stored as Partial<SyncSettings> : await browser.storage.sync.get(SYNC_KEYS);
   return {
     server_url: typeof result.server_url === 'string' ? result.server_url : '',
     root_key: typeof result.root_key === 'string' ? result.root_key : '',
@@ -15,10 +40,7 @@ export async function getSyncSettings(): Promise<SyncSettings> {
 }
 
 export async function saveSyncSettings(settings: Partial<SyncSettings>): Promise<void> {
-  const toSave: Partial<SyncSettings> = {};
-  if (settings.server_url !== undefined) toSave.server_url = settings.server_url;
-  if (settings.root_key !== undefined) toSave.root_key = settings.root_key;
-  await browser.storage.sync.set(toSave);
+  await browser.storage.local.set({ [CONNECTION_KEY]: { ...await getSyncSettings(), ...settings } });
 }
 
 export async function getLocalState(): Promise<LocalState> {

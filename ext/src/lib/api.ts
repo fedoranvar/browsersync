@@ -8,7 +8,7 @@ import {
   encryptSlotRawBytes,
   generateRequestNonce,
   prepareSlotPlaintext,
-  signSyncRequest,
+  signDeviceRequest,
 } from './crypto';
 import type { ListSlotEntry, SyncAction } from './types';
 
@@ -113,13 +113,13 @@ export interface SlotVersionStore {
   ): Promise<void>;
 }
 
+function hasBrowserRuntime(): boolean {
+  const g = globalThis as { chrome?: { runtime?: { id?: string } }; browser?: { storage?: unknown } };
+  return Boolean(g.chrome?.runtime?.id || g.browser?.storage);
+}
+
 function createDefaultVersionStore(): SlotVersionStore {
   const memoryFallback = new Map<string, number>();
-
-  const hasBrowserRuntime = (): boolean => {
-    const g = globalThis as { chrome?: { runtime?: { id?: string } }; browser?: { storage?: unknown } };
-    return Boolean(g.chrome?.runtime?.id || g.browser?.storage);
-  };
 
   return {
     async getHighestVersion(serverUrl: string, clientId: string, slot: number): Promise<number> {
@@ -155,7 +155,7 @@ export class CloudCookieClient {
   private readonly versionStore: SlotVersionStore;
   private clockOffsetSecs = 0;
 
-  constructor(serverUrl: string, rootKeyHex: string, versionStore?: SlotVersionStore) {
+  constructor(serverUrl: string, rootKeyHex: string, versionStore?: SlotVersionStore, private readonly deviceSeed?: string) {
     this.serverUrl = normalizeServerUrl(serverUrl);
     this.keys = deriveKeys(rootKeyHex);
     this.versionStore = versionStore ?? createDefaultVersionStore();
@@ -175,14 +175,14 @@ export class CloudCookieClient {
 
   private async postSync<T extends Record<string, unknown>>(
     action: SyncAction,
-    buildBody: (timestamp: number, nonce: string) => Record<string, unknown>,
+    buildBody: (timestamp: number, nonce: string, deviceSeed?: string) => Record<string, unknown>,
     retryOnClockSkew = true,
   ): Promise<T> {
     return this.postSyncRaw<T>(
       action,
-      (timestamp, nonce) => ({
+      (timestamp, nonce, deviceSeed) => ({
         contentType: 'application/json',
-        body: JSON.stringify(buildBody(timestamp, nonce)),
+        body: JSON.stringify(buildBody(timestamp, nonce, deviceSeed)),
       }),
       retryOnClockSkew,
     );
@@ -190,7 +190,7 @@ export class CloudCookieClient {
 
   private async postSyncRaw<T extends Record<string, unknown>>(
     action: SyncAction,
-    buildRequest: (timestamp: number, nonce: string) => {
+    buildRequest: (timestamp: number, nonce: string, deviceSeed?: string) => {
       contentType: string;
       body: string | Uint8Array;
     },
@@ -198,12 +198,23 @@ export class CloudCookieClient {
   ): Promise<T> {
     const timestamp = this.nowSecs();
     const nonce = generateRequestNonce();
-    const { contentType, body } = buildRequest(timestamp, nonce);
+    const deviceSeed = this.deviceSeed ?? (
+      hasBrowserRuntime() ? await (await import('./storage')).getDeviceSeed() : undefined
+    );
+    // Managed device identities are never sent over plaintext HTTP except local development.
+    if (deviceSeed) {
+      const url = new URL(this.serverUrl);
+      if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+        throw new ApiError(0, 'tls_required', 'A registered device requires HTTPS');
+      }
+    }
+    const { contentType, body } = buildRequest(timestamp, nonce, deviceSeed);
 
     let response: Response;
     try {
       response = await fetch(`${this.serverUrl}/`, {
         method: 'POST',
+        redirect: deviceSeed ? 'error' : 'follow',
         headers: {
           'Content-Type': contentType,
           Accept: `${BINARY_MIME}, application/json;q=0.9`,
@@ -278,19 +289,19 @@ export class CloudCookieClient {
   async listSlots(): Promise<ListSlotEntry[]> {
     const res = await this.postSync<{ ok: true; action: 'list'; client_id: string; slots: ListSlotEntry[] }>(
       'list',
-      (timestamp, nonce) => ({
+      (timestamp, nonce, deviceSeed) => ({
         action: 'list',
         client_id: this.clientId,
         timestamp,
         nonce,
-        signature: signSyncRequest({
+        ...signDeviceRequest({
           skAuth: this.keys.skAuth,
           action: 'list',
           clientId: this.clientId,
           slot: '-',
           timestamp,
           nonce,
-        }),
+        }, deviceSeed),
       }),
     );
     return Array.isArray(res.slots) ? res.slots : [];
@@ -345,21 +356,21 @@ export class CloudCookieClient {
       not_modified?: boolean;
       updated_at: string;
       version: number;
-    }>('get', (timestamp, nonce) => ({
+    }>('get', (timestamp, nonce, deviceSeed) => ({
       action: 'get',
       client_id: this.clientId,
       slot,
       ...(hasKnownVersion ? { if_none_match_version: knownVersion } : {}),
       timestamp,
       nonce,
-      signature: signSyncRequest({
+      ...signDeviceRequest({
         skAuth: this.keys.skAuth,
         action: 'get',
         clientId: this.clientId,
         slot,
         timestamp,
         nonce,
-      }),
+      }, deviceSeed),
     }));
 
     if (res.slot !== slot) {
@@ -472,7 +483,7 @@ export class CloudCookieClient {
           slot: number;
           version: number;
           updated_at: string;
-        }>('update', (timestamp, nonce) => ({
+        }>('update', (timestamp, nonce, deviceSeed) => ({
           contentType: BINARY_MIME,
           body: encodeBinaryFrame(
             {
@@ -482,7 +493,7 @@ export class CloudCookieClient {
               expected_version: expectedVersion,
               timestamp,
               nonce,
-              signature: signSyncRequest({
+              ...signDeviceRequest({
                 skAuth: this.keys.skAuth,
                 action: 'update',
                 clientId: this.clientId,
@@ -491,7 +502,7 @@ export class CloudCookieClient {
                 timestamp,
                 nonce,
                 encryptedBytes,
-              }),
+              }, deviceSeed),
             },
             encryptedBytes,
           ),
@@ -505,7 +516,7 @@ export class CloudCookieClient {
         slot: number;
         version: number;
         updated_at: string;
-      }>('update', (timestamp, nonce) => ({
+      }>('update', (timestamp, nonce, deviceSeed) => ({
         action: 'update',
         client_id: this.clientId,
         slot,
@@ -513,7 +524,7 @@ export class CloudCookieClient {
         timestamp,
         nonce,
         encrypted,
-        signature: signSyncRequest({
+        ...signDeviceRequest({
           skAuth: this.keys.skAuth,
           action: 'update',
           clientId: this.clientId,
@@ -522,7 +533,7 @@ export class CloudCookieClient {
           timestamp,
           nonce,
           encryptedBase64: encrypted,
-        }),
+        }, deviceSeed),
       }));
     };
 
@@ -559,20 +570,20 @@ export class CloudCookieClient {
   }
 
   async deleteSlot(slot: number | 'all'): Promise<void> {
-    await this.postSync('delete', (timestamp, nonce) => ({
+    await this.postSync('delete', (timestamp, nonce, deviceSeed) => ({
       action: 'delete',
       client_id: this.clientId,
       slot,
       timestamp,
       nonce,
-      signature: signSyncRequest({
+      ...signDeviceRequest({
         skAuth: this.keys.skAuth,
         action: 'delete',
         clientId: this.clientId,
         slot,
         timestamp,
         nonce,
-      }),
+      }, deviceSeed),
     }));
   }
 }

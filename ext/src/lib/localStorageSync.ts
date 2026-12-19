@@ -119,12 +119,19 @@ export function hashLocalStorageMap(localStorageMap: Record<string, LocalStorage
 /**
  * Collect whitelisted localStorage data from `browser.storage.local` for upload.
  */
+export function localStorageCacheKey(scope: string): string {
+  return `local_storage_cache:${scope}`;
+}
+
 export async function collectLocalStorageForUpload(
   whitelist: string[],
+  scope: string,
 ): Promise<Record<string, LocalStorageSiteData>> {
   const normalized = normalizeLocalStorageDomains(whitelist);
   if (normalized.length === 0) return {};
-  const { getLocalState } = await import('./storage');
-  const local = await getLocalState();
-  return collectWhitelistedLocalStorage(normalized, local.local_storage_cache ?? {});
+  const { default: browser } = await import('webextension-polyfill');
+  const key = localStorageCacheKey(scope);
+  const stored = await browser.storage.local.get([key, 'local_storage_scope', 'using_slot_scope']);
+  if (stored.local_storage_scope !== scope || stored.using_slot_scope !== scope) return {};
+  return collectWhitelistedLocalStorage(normalized, (stored[key] ?? {}) as Record<string, LocalStorageCacheEntry>);
 }

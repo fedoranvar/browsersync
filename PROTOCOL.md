@@ -1,3 +1,21 @@
+# BrowserSync managed account extension (stage 1)
+
+The CloudCookie v1 protocol below is preserved byte-for-byte for encryption, account signatures, JSON/CC01 framing, slot operations and versions. Managed accounts add two optional fields to request JSON or CC01 metadata: `device_id` (64 lowercase hex characters, an independent Ed25519 public key) and `device_signature` (128 lowercase hex characters). A device signs the exact UTF-8 bytes of:
+
+```
+browsersync-device-v1:<client_id>:<signature>
+```
+
+`signature` is the original v1 account signature in lowercase hex. The server verifies that signature over the original action, namespace, slot, version, timestamp, nonce and ciphertext first. It then verifies the device signature against a registered, unrevoked public key for the account owning `client_id`. This does not change AAD or key derivation. No private device seed or root key is sent to the server.
+
+`POST /admin/accounts` registers/adopts a v1 namespace under a stable random `account_id`, with an independent identity mapping for future OIDC. `POST /admin/accounts/{account_id}/devices` registers a public device ID; `POST /admin/accounts/{account_id}/devices/{device_id}/revoke` revokes it permanently. GET list endpoints exist at both collection paths. All require admin bearer auth. Account adoption is idempotent and preserves slot data. Revoked keys cannot be re-registered. Legacy client deletion is rejected for managed namespaces to avoid removing the authorization boundary. Account-level revoke remains available via the existing admin API.
+
+All get/update/delete/list calls require an active device in managed mode; invalid/missing identity returns `403 device_unauthorized`. A per-server authorization read/write lock keeps operations linearized against administrator mutations, including when a caller disconnects. Managed requests use the existing bounded-window in-memory nonce cache even when the legacy flag is disabled; the cache is not durable across restart. Legacy mode must be explicitly enabled and cannot bypass checks on managed accounts. SQLite user_version 2 adds accounts and devices; prior slots remain unchanged. The upstream binary rejects newer database versions; restore a coherent pre-migration backup for downgrade.
+
+Device revocation blocks new server access; it does not rotate the shared CloudCookie root key, erase existing decrypted copies, or invalidate website sessions. Future protected key recovery/rotation and persistent replay control are roadmap items. Authentik will map verified `(issuer, sub)` to stable `account_id`, independent of the existing cryptographic namespace.
+
+---
+
 # CloudCookie Protocol v1
 
 CloudCookie is an enhanced, end-to-end encrypted cookie synchronization protocol inspired by CookieCloud.

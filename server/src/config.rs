@@ -3,30 +3,51 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Parser)]
-#[command(name = "cloudcookie-server", about = "CloudCookie E2E encrypted cookie sync server")]
+#[command(
+    name = "cloudcookie-server",
+    about = "CloudCookie E2E encrypted cookie sync server"
+)]
 pub struct Config {
     /// Address and port to listen on
     #[arg(long, env = "CLOUDCOOKIE_LISTEN", default_value = "127.0.0.1:6767")]
     pub listen: SocketAddr,
 
     /// Directory to store client registry and encrypted cookie blobs
-    #[arg(long, env = "CLOUDCOOKIE_DATA_DIR", default_value = "/var/lib/cloudcookie")]
+    #[arg(
+        long,
+        env = "CLOUDCOOKIE_DATA_DIR",
+        default_value = "/var/lib/cloudcookie"
+    )]
     pub data_dir: PathBuf,
 
-    /// Admin bearer token for /admin/* endpoints (if omitted, a random token is generated on startup)
+    /// Admin bearer token for /admin/* endpoints (required in managed mode)
     #[arg(long, env = "CLOUDCOOKIE_ADMIN_TOKEN")]
     pub admin_token: Option<String>,
 
     /// Automatically record unknown client_ids as pending admin approval (APPROVAL mode)
-    #[arg(long, env = "CLOUDCOOKIE_AUTO_REGISTER_PENDING", default_value_t = false)]
+    #[arg(
+        long,
+        env = "CLOUDCOOKIE_AUTO_REGISTER_PENDING",
+        default_value_t = false
+    )]
     pub auto_register_pending: bool,
 
     /// Public mode: automatically approve new client_ids without requiring admin approval
-    #[arg(long, env = "CLOUDCOOKIE_PUBLIC_MODE", default_value_t = false, conflicts_with = "private_mode")]
+    #[arg(
+        long,
+        env = "CLOUDCOOKIE_PUBLIC_MODE",
+        default_value_t = false,
+        conflicts_with = "private_mode"
+    )]
     pub public_mode: bool,
 
     /// Private mode (default): disable new client_id registration (only existing/pre-authorized client_ids allowed)
-    #[arg(long, env = "CLOUDCOOKIE_PRIVATE_MODE", default_value_t = false, conflicts_with = "public_mode")]
+    #[arg(
+        long,
+        env = "CLOUDCOOKIE_PRIVATE_MODE",
+        default_value_t = false,
+        conflicts_with = "public_mode"
+    )]
     pub private_mode: bool,
 
     /// Maximum number of pending client registrations to keep (DoS protection)
@@ -49,6 +70,14 @@ pub struct Config {
     #[arg(long, env = "CLOUDCOOKIE_AUTH_WINDOW_SECS", default_value_t = 300)]
     pub auth_window_secs: i64,
 
+    /// Allow upstream clients without managed device registration. Managed accounts always require a device.
+    #[arg(
+        long,
+        env = "BROWSERSYNC_ALLOW_LEGACY_CLIENTS",
+        default_value_t = false
+    )]
+    pub allow_legacy_clients: bool,
+
     /// Enable in-memory (client_id, nonce) replay cache for get/delete actions
     #[arg(long, env = "CLOUDCOOKIE_ENABLE_NONCE_CACHE", default_value_t = false)]
     pub enable_nonce_cache: bool,
@@ -62,6 +91,10 @@ pub struct Config {
     pub rate_limit_per_min: u32,
 
     /// Trusted reverse proxy IPs or CIDRs (comma-separated or repeated) for X-Forwarded-For / CF-Connecting-IP
-    #[arg(long = "trusted-proxy", env = "CLOUDCOOKIE_TRUSTED_PROXIES", value_delimiter = ',')]
+    #[arg(
+        long = "trusted-proxy",
+        env = "CLOUDCOOKIE_TRUSTED_PROXIES",
+        value_delimiter = ','
+    )]
     pub trusted_proxies: Vec<String>,
 }

@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { deriveKeys, generateRootKey, isValidRootKey, normalizeRootKey } from '../../../lib/crypto';
+import React, { useEffect, useMemo, useState } from 'react';
+import { deriveKeys, devicePublicKey, generateRootKey, isValidRootKey, normalizeRootKey } from '../../../lib/crypto';
 import { normalizeServerUrl } from '../../../lib/api';
 import { findPresetServer, PRESET_SERVERS } from '../../../lib/servers';
+import { ensureDeviceSeed, rotateDeviceSeed } from '../../../lib/storage';
 
 const CUSTOM_SERVER_OPTION = 'custom';
 
@@ -24,17 +25,22 @@ export const SetupConnectView: React.FC<SetupConnectViewProps> = ({
 }) => {
   const initialPreset = initialServerUrl
     ? findPresetServer(initialServerUrl)
-    : PRESET_SERVERS[0];
+    : undefined;
   const [selectedServerOption, setSelectedServerOption] = useState<string>(
     initialPreset ? initialPreset.id : CUSTOM_SERVER_OPTION,
   );
   const [serverUrl, setServerUrl] = useState(
-    initialServerUrl ? (initialPreset ? initialPreset.url : initialServerUrl) : PRESET_SERVERS[0]?.url ?? '',
+    initialServerUrl ? (initialPreset ? initialPreset.url : initialServerUrl) : '',
   );
   const [rootKey, setRootKey] = useState(initialRootKey);
   const [showKey, setShowKey] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+  useEffect(() => {
+    void ensureDeviceSeed().then((seed) => setDeviceId(devicePublicKey(seed))).catch(() => setLocalError('Unable to create local device identity'));
+  }, []);
 
   const activePreset = useMemo(() => findPresetServer(serverUrl), [serverUrl]);
 
@@ -239,6 +245,21 @@ export const SetupConnectView: React.FC<SetupConnectViewProps> = ({
         </div>
       )}
 
+      {deviceId && (
+        <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-semibold uppercase">Browser Device ID</span>
+            <button type="button" onClick={() => copyText('deviceId', deviceId)} className="text-xs text-blue-600 dark:text-blue-400">{copiedField === 'deviceId' ? 'Copied!' : 'Copy ID'}</button>
+          </div>
+          <p className="text-[11px] font-mono break-all select-all">{deviceId}</p>
+          <p className="text-xs mt-1">Ask the administrator to register this public ID under your account.</p>
+          <button type="button" disabled={isBusy} onClick={async () => {
+            if (!window.confirm('Replace this browser device identity? Registration will be required again.')) return;
+            try { setDeviceId(devicePublicKey(await rotateDeviceSeed())); } catch { setLocalError('Unable to replace device identity'); }
+          }} className="text-xs mt-2 text-blue-600 dark:text-blue-400">Replace device identity</button>
+        </div>
+      )}
+
       {(localError || authMessage) && (
         <div
           className={`p-3 rounded-lg text-xs border ${authStatus === 'pending' || authStatus === 'unauthorized'
@@ -258,7 +279,7 @@ export const SetupConnectView: React.FC<SetupConnectViewProps> = ({
           <p>{localError || authMessage}</p>
           {(authStatus === 'pending' || authStatus === 'unauthorized') && clientId && (
             <p className="mt-1.5 opacity-90">
-              Share the Client ID above with your server admin to approve it, then click Connect again.
+              Share the Client ID and Browser Device ID with your server admin, then click Connect again.
             </p>
           )}
         </div>
@@ -277,7 +298,7 @@ export const SetupConnectView: React.FC<SetupConnectViewProps> = ({
         )}
         <button
           type="submit"
-          disabled={isBusy}
+          disabled={isBusy || !deviceId}
           className="flex-1 py-2 px-4 text-sm font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white transition-colors"
         >
           {isBusy

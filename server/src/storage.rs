@@ -1,4 +1,4 @@
-use crate::crypto::validate_client_id;
+use crate::crypto::{generate_request_nonce, validate_client_id};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
 use rusqlite::{
@@ -67,6 +67,27 @@ pub struct ClientRecord {
     pub slots: BTreeMap<u32, SlotMeta>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct Account {
+    pub account_id: String,
+    pub client_id: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Device {
+    pub device_id: String,
+    pub label: Option<String>,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceAccess {
+    Legacy,
+    Active,
+    Denied,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredBlob {
     pub slot: u32,
@@ -79,6 +100,10 @@ pub struct StoredBlob {
 pub enum StorageError {
     InvalidClientId,
     ClientNotFound,
+    AccountNotFound,
+    DeviceNotFound,
+    DeviceRevoked,
+    ManagedAccount,
     PendingQueueFull,
     SlotOutOfRange,
     VersionConflict { current_version: u64 },
@@ -95,6 +120,12 @@ impl fmt::Display for StorageError {
         match self {
             StorageError::InvalidClientId => write!(f, "invalid client_id format"),
             StorageError::ClientNotFound => write!(f, "client not found"),
+            StorageError::AccountNotFound => write!(f, "account not found"),
+            StorageError::DeviceNotFound => write!(f, "device not found"),
+            StorageError::DeviceRevoked => write!(f, "device key has been revoked"),
+            StorageError::ManagedAccount => {
+                write!(f, "managed account cannot be deleted through legacy API")
+            }
             StorageError::PendingQueueFull => write!(f, "pending client queue is full"),
             StorageError::SlotOutOfRange => write!(f, "slot index exceeds maximum allowed"),
             StorageError::VersionConflict { current_version } => {
@@ -140,7 +171,7 @@ impl From<tokio::task::JoinError> for StorageError {
     }
 }
 
-const DB_USER_VERSION: i32 = 1;
+const DB_USER_VERSION: i32 = 2;
 const DB_FILE_NAME: &str = "cloudcookie.db";
 
 pub struct Storage {
@@ -153,6 +184,7 @@ pub struct Storage {
     _lock_file: File,
     write_conn: Arc<Mutex<Connection>>,
     read_conn: Arc<Mutex<Connection>>,
+    pub(crate) authorization: tokio::sync::RwLock<()>,
 }
 
 impl Storage {
@@ -167,7 +199,11 @@ impl Storage {
 
         let lock_path = data_dir.join(".lock");
         let mut lock_opts = OpenOptions::new();
-        lock_opts.create(true).read(true).write(true).truncate(false);
+        lock_opts
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false);
         #[cfg(unix)]
         lock_opts.mode(0o600);
         let mut lock_file = lock_opts.open(&lock_path)?;
@@ -210,6 +246,7 @@ impl Storage {
             _lock_file: lock_file,
             write_conn: Arc::new(Mutex::new(write_conn)),
             read_conn: Arc::new(Mutex::new(read_conn)),
+            authorization: tokio::sync::RwLock::new(()),
         })
     }
 
@@ -607,8 +644,8 @@ impl Storage {
                      label = COALESCE(excluded.label, clients.label)",
                 params![client_id, label, now_str],
             )?;
-            let record = load_client_record(&tx, &client_id)?
-                .ok_or(StorageError::ClientNotFound)?;
+            let record =
+                load_client_record(&tx, &client_id)?.ok_or(StorageError::ClientNotFound)?;
             tx.commit()?;
             Ok(record)
         })
@@ -641,8 +678,8 @@ impl Storage {
             if affected == 0 {
                 return Err(StorageError::ClientNotFound);
             }
-            let record = load_client_record(&tx, &client_id)?
-                .ok_or(StorageError::ClientNotFound)?;
+            let record =
+                load_client_record(&tx, &client_id)?.ok_or(StorageError::ClientNotFound)?;
             tx.commit()?;
             Ok(record)
         })
@@ -664,8 +701,8 @@ impl Storage {
             if affected == 0 {
                 return Err(StorageError::ClientNotFound);
             }
-            let record = load_client_record(&tx, &client_id)?
-                .ok_or(StorageError::ClientNotFound)?;
+            let record =
+                load_client_record(&tx, &client_id)?.ok_or(StorageError::ClientNotFound)?;
             tx.commit()?;
             Ok(record)
         })
@@ -692,12 +729,123 @@ impl Storage {
             if affected == 0 {
                 return Err(StorageError::ClientNotFound);
             }
-            let record = load_client_record(&tx, &client_id)?
-                .ok_or(StorageError::ClientNotFound)?;
+            let record =
+                load_client_record(&tx, &client_id)?.ok_or(StorageError::ClientNotFound)?;
             tx.commit()?;
             Ok(record)
         })
         .await
+    }
+
+    /// One managed account owns the existing client namespace. Adoption preserves slots.
+    pub async fn create_account(
+        &self,
+        client_id: &str,
+        label: Option<String>,
+    ) -> Result<Account, StorageError> {
+        if !validate_client_id(client_id) {
+            return Err(StorageError::InvalidClientId);
+        }
+        let client_id = client_id.to_owned();
+        let label = normalize_label(label);
+        let account_id =
+            generate_request_nonce().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let now = Utc::now().to_rfc3339();
+        self.with_write_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Explicit adoption is an administrator action. Repeating it does not reapprove a revoked account.
+            tx.execute("INSERT INTO clients (client_id, status, label, created_at, approved_at, last_seen_at, request_count)
+                VALUES (?1, 'approved', ?2, ?3, ?3, ?3, 0) ON CONFLICT(client_id) DO NOTHING", params![client_id, label, now])?;
+            let inserted = tx.execute("INSERT INTO accounts (account_id, client_id) VALUES (?1, ?2)
+                ON CONFLICT(client_id) DO NOTHING", params![account_id, client_id])?;
+            if inserted != 0 {
+                tx.execute("UPDATE clients SET status = 'approved', approved_at = ?2, label = COALESCE(?3, label) WHERE client_id = ?1", params![client_id, now, label])?;
+            }
+            let account = tx.query_row("SELECT a.account_id, a.client_id, c.label FROM accounts a JOIN clients c USING(client_id) WHERE a.client_id = ?1", [&client_id], account_from_row)?;
+            tx.commit()?;
+            Ok(account)
+        }).await
+    }
+
+    pub async fn list_accounts(&self) -> Result<Vec<Account>, StorageError> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT a.account_id, a.client_id, c.label FROM accounts a JOIN clients c USING(client_id) ORDER BY a.account_id")?;
+            let accounts = stmt.query_map([], account_from_row)?.collect::<Result<Vec<_>, _>>()?;
+            Ok(accounts)
+        }).await
+    }
+
+    pub async fn register_device(
+        &self,
+        account_id: &str,
+        device_id: &str,
+        label: Option<String>,
+    ) -> Result<Device, StorageError> {
+        if !validate_client_id(device_id) {
+            return Err(StorageError::InvalidClientId);
+        }
+        let account_id = account_id.to_owned();
+        let device_id = device_id.to_owned();
+        let label = normalize_label(label);
+        self.with_write_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE account_id = ?1)", [&account_id], |r| r.get::<_, bool>(0))? {
+                return Err(StorageError::AccountNotFound);
+            }
+            tx.execute("INSERT INTO devices (account_id, device_id, label) VALUES (?1, ?2, ?3)
+                ON CONFLICT(account_id, device_id) DO NOTHING", params![account_id, device_id, label])?;
+            let device = tx.query_row("SELECT device_id, label, revoked FROM devices WHERE account_id = ?1 AND device_id = ?2", params![account_id, device_id], device_from_row)?;
+            if device.revoked { return Err(StorageError::DeviceRevoked); }
+            tx.commit()?;
+            Ok(device)
+        }).await
+    }
+
+    pub async fn list_devices(&self, account_id: &str) -> Result<Vec<Device>, StorageError> {
+        let account_id = account_id.to_owned();
+        self.with_read_conn(move |conn| {
+            if !conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE account_id = ?1)", [&account_id], |r| r.get::<_, bool>(0))? {
+                return Err(StorageError::AccountNotFound);
+            }
+            let mut stmt = conn.prepare("SELECT device_id, label, revoked FROM devices WHERE account_id = ?1 ORDER BY device_id")?;
+            let devices = stmt.query_map([account_id], device_from_row)?.collect::<Result<Vec<_>, _>>()?;
+            Ok(devices)
+        }).await
+    }
+
+    pub async fn revoke_device(
+        &self,
+        account_id: &str,
+        device_id: &str,
+    ) -> Result<(), StorageError> {
+        let account_id = account_id.to_owned();
+        let device_id = device_id.to_owned();
+        self.with_write_conn(move |conn| {
+            let affected = conn.execute(
+                "UPDATE devices SET revoked = 1 WHERE account_id = ?1 AND device_id = ?2",
+                params![account_id, device_id],
+            )?;
+            if affected == 0 {
+                return Err(StorageError::DeviceNotFound);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn device_access(
+        &self,
+        client_id: &str,
+        device_id: Option<&str>,
+    ) -> Result<DeviceAccess, StorageError> {
+        let client_id = client_id.to_owned();
+        let device_id = device_id.map(str::to_owned);
+        self.with_read_conn(move |conn| {
+            let account = conn.query_row("SELECT account_id FROM accounts WHERE client_id = ?1", [&client_id], |r| r.get::<_, String>(0)).optional()?;
+            let Some(account) = account else { return Ok(DeviceAccess::Legacy); };
+            let active = conn.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE account_id = ?1 AND device_id = ?2 AND revoked = 0)", params![account, device_id], |r| r.get::<_, bool>(0))?;
+            Ok(if active { DeviceAccess::Active } else { DeviceAccess::Denied })
+        }).await
     }
 
     pub async fn delete_client(&self, client_id: &str) -> Result<bool, StorageError> {
@@ -707,6 +855,13 @@ impl Storage {
 
         let client_id = client_id.to_string();
         self.with_write_conn(move |conn| {
+            if conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE client_id = ?1)",
+                [&client_id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(StorageError::ManagedAccount);
+            }
             let affected = conn.execute(
                 "DELETE FROM clients WHERE client_id = ?1",
                 params![client_id],
@@ -775,7 +930,41 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         migrate_v0_to_v1(conn)?;
     }
 
+    if user_version < 2 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS accounts (
+            account_id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL UNIQUE REFERENCES clients(client_id) ON DELETE RESTRICT
+         );
+         CREATE TABLE IF NOT EXISTS devices (
+            account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE RESTRICT,
+            device_id TEXT NOT NULL,
+            label TEXT,
+            revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0,1)),
+            PRIMARY KEY (account_id, device_id)
+         );",
+        )?;
+        tx.pragma_update(None, "user_version", 2)?;
+        tx.commit()?;
+    }
     Ok(())
+}
+
+fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
+    Ok(Account {
+        account_id: row.get(0)?,
+        client_id: row.get(1)?,
+        label: row.get(2)?,
+    })
+}
+
+fn device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
+    Ok(Device {
+        device_id: row.get(0)?,
+        label: row.get(1)?,
+        revoked: row.get(2)?,
+    })
 }
 
 fn slots_encrypted_is_blob(conn: &Connection) -> Result<bool, StorageError> {
@@ -811,9 +1000,8 @@ fn migrate_v0_to_v1(conn: &Connection) -> Result<(), StorageError> {
 
         let mut migrated_rows: Vec<(String, i64, i64, String, Vec<u8>)> = Vec::new();
         {
-            let mut stmt = tx.prepare(
-                "SELECT client_id, slot, version, updated_at, encrypted FROM slots",
-            )?;
+            let mut stmt =
+                tx.prepare("SELECT client_id, slot, version, updated_at, encrypted FROM slots")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let client_id: String = row.get(0)?;
@@ -826,20 +1014,27 @@ fn migrate_v0_to_v1(conn: &Connection) -> Result<(), StorageError> {
                         let b64 = std::str::from_utf8(t).map_err(|e| {
                             StorageError::Io(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
-                                format!("invalid UTF-8 in slots.encrypted during v1 migration: {e}"),
+                                format!(
+                                    "invalid UTF-8 in slots.encrypted during v1 migration: {e}"
+                                ),
                             ))
                         })?;
                         BASE64.decode(b64.as_bytes()).map_err(|e| {
                             StorageError::Io(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
-                                format!("invalid base64 in slots.encrypted during v1 migration: {e}"),
+                                format!(
+                                    "invalid base64 in slots.encrypted during v1 migration: {e}"
+                                ),
                             ))
                         })?
                     }
                     other => {
                         return Err(StorageError::Io(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
-                            format!("unexpected SQLite type for slots.encrypted: {:?}", other.data_type()),
+                            format!(
+                                "unexpected SQLite type for slots.encrypted: {:?}",
+                                other.data_type()
+                            ),
                         )));
                     }
                 };
@@ -869,7 +1064,9 @@ fn migrate_v0_to_v1(conn: &Connection) -> Result<(), StorageError> {
             "DROP TABLE slots;
              ALTER TABLE slots_v1 RENAME TO slots;",
         )?;
-        tracing::info!("Migrated SQLite slots.encrypted from TEXT (base64) to BLOB (user_version=1)");
+        tracing::info!(
+            "Migrated SQLite slots.encrypted from TEXT (base64) to BLOB (user_version=1)"
+        );
     }
 
     tx.pragma_update(None, "user_version", 1)?;
@@ -885,8 +1082,7 @@ fn maybe_migrate_legacy_json(data_dir: &Path, conn: &Connection) -> Result<(), S
         return Ok(());
     }
 
-    let client_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM clients", [], |row| row.get(0))?;
+    let client_count: i64 = conn.query_row("SELECT COUNT(*) FROM clients", [], |row| row.get(0))?;
     if client_count > 0 {
         return Ok(());
     }
@@ -908,9 +1104,7 @@ fn maybe_migrate_legacy_json(data_dir: &Path, conn: &Connection) -> Result<(), S
     let parsed: LegacyRegistry = match serde_json::from_str(&raw) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!(
-                "Skipping legacy clients.json migration due to parse error: {e}"
-            );
+            tracing::warn!("Skipping legacy clients.json migration due to parse error: {e}");
             return Ok(());
         }
     };
@@ -1114,7 +1308,11 @@ mod tests {
             #[cfg(unix)]
             {
                 let dir_mode = fs::metadata(&data_dir).unwrap().permissions().mode() & 0o777;
-                let lock_mode = fs::metadata(data_dir.join(".lock")).unwrap().permissions().mode() & 0o777;
+                let lock_mode = fs::metadata(data_dir.join(".lock"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
                 let db_mode = fs::metadata(data_dir.join(DB_FILE_NAME))
                     .unwrap()
                     .permissions()
@@ -1248,7 +1446,7 @@ mod tests {
             assert_eq!(uv, 0);
         }
 
-        // Open with Storage::load_or_init -> should migrate v0 -> v1
+        // Open with Storage::load_or_init -> should migrate v0 -> v2
         let storage = Storage::load_or_init(data_dir, 100, 1023, None, None).unwrap();
         let blob = storage.get_blob(client_id, 0).await.unwrap().unwrap();
         assert_eq!(blob.encrypted, b"legacy");
@@ -1257,12 +1455,12 @@ mod tests {
         let clients = storage.list_clients(None).await;
         assert_eq!(clients[0].slots.get(&0).unwrap().size_bytes, 6);
 
-        // Verify user_version is 1 and column type is BLOB
+        // Verify user_version is 2 and column type is BLOB
         let conn = Connection::open(&db_path).unwrap();
         let uv: i32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(uv, 1);
+        assert_eq!(uv, 2);
         assert!(slots_encrypted_is_blob(&conn).unwrap());
     }
 }

@@ -76,7 +76,7 @@ func TestHTTPTransportWithBearerAndOAuthChallenge(t *testing.T) {
 		t.Fatalf("expected 202, got %d", notifResp.StatusCode)
 	}
 
-	// tools/call get_cookies -> 200 with sid=xyz
+	// Direct legacy cookie call must return a JSON-RPC error.
 	callReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_cookies","arguments":{"url":"https://app.example.com/"}}}`))
 	callReq.Header.Set("Content-Type", "application/json")
 	callReq.Header.Set("Authorization", "Bearer test-bearer")
@@ -85,16 +85,13 @@ func TestHTTPTransportWithBearerAndOAuthChallenge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tools/call: %v", err)
 	}
-	var rpcResp struct {
-		Result CallToolResult `json:"result"`
+	var rpcResp JSONRPCResponse
+	if err := json.NewDecoder(callResp.Body).Decode(&rpcResp); err != nil {
+		t.Fatal(err)
 	}
-	_ = json.NewDecoder(callResp.Body).Decode(&rpcResp)
 	callResp.Body.Close()
-	if callResp.StatusCode != http.StatusOK || rpcResp.Result.IsError {
-		t.Fatalf("unexpected tools/call response: status=%d result=%+v", callResp.StatusCode, rpcResp.Result)
-	}
-	if len(rpcResp.Result.Content) == 0 || !strings.Contains(rpcResp.Result.Content[0].Text, "sid=xyz") {
-		t.Fatalf("expected sid=xyz in response, got %+v", rpcResp.Result.Content)
+	if callResp.StatusCode != http.StatusOK || rpcResp.Error == nil || rpcResp.Result != nil {
+		t.Fatalf("legacy cookie tool unexpectedly available: %+v", rpcResp)
 	}
 
 	// DELETE /mcp -> 204 No Content

@@ -1,12 +1,12 @@
 use crate::crypto::{
     constant_time_token_eq, decode_and_validate_encrypted_blob, encode_encrypted_blob,
     validate_client_id, validate_raw_encrypted_blob, validate_request_nonce,
-    verify_request_signature_bytes,
+    verify_device_signature, verify_request_signature_bytes,
 };
 use crate::rate_limit::{
     rate_limit_middleware, rate_limited_response, ClientIp, IpCidr, RateLimiter,
 };
-use crate::storage::{ClientStatus, Storage, StorageError};
+use crate::storage::{ClientStatus, DeviceAccess, Storage, StorageError};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -76,6 +76,7 @@ pub struct AppState {
     pub max_body_bytes: usize,
     pub auth_window_secs: i64,
     pub enable_nonce_cache: bool,
+    pub allow_legacy_clients: bool,
     pub nonce_cache: NonceCache,
 }
 
@@ -159,6 +160,10 @@ pub struct SyncRequest {
     pub nonce: Option<String>,
     pub signature: String,
     #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub device_signature: Option<String>,
+    #[serde(default)]
     pub encrypted: Option<String>,
 }
 
@@ -199,14 +204,32 @@ pub fn build_router_with_trusted_proxies(
     let max_body = state.max_body_bytes;
 
     let admin_routes = Router::new()
-        .route("/clients", get(admin_list_clients).post(admin_preauth_client))
+        .route(
+            "/accounts",
+            get(admin_list_accounts).post(admin_create_account),
+        )
+        .route(
+            "/accounts/{account_id}/devices",
+            get(admin_list_devices).post(admin_register_device),
+        )
+        .route(
+            "/accounts/{account_id}/devices/{device_id}/revoke",
+            post(admin_revoke_device),
+        )
+        .route(
+            "/clients",
+            get(admin_list_clients).post(admin_preauth_client),
+        )
         .route("/clients/{client_id}/approve", post(admin_approve_client))
         .route("/clients/{client_id}/revoke", post(admin_revoke_client))
         .route(
             "/clients/{client_id}",
             patch(admin_update_client).delete(admin_delete_client),
         )
-        .route_layer(middleware::from_fn_with_state(state.clone(), admin_auth_middleware));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            admin_auth_middleware,
+        ));
 
     Router::new()
         .route("/", get(handle_root_help).post(handle_sync))
@@ -216,14 +239,19 @@ pub fn build_router_with_trusted_proxies(
         .route("/favicon.svg", get(handle_favicon_svg))
         .nest("/admin", admin_routes)
         .with_state(state)
-        .layer(middleware::from_fn_with_state(limiter, rate_limit_middleware))
+        .layer(middleware::from_fn_with_state(
+            limiter,
+            rate_limit_middleware,
+        ))
         .layer(DefaultBodyLimit::max(max_body))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
 }
 
 async fn handle_root_help(State(state): State<AppState>) -> impl IntoResponse {
-    let mode = if state.public_mode {
+    let mode = if !state.allow_legacy_clients {
+        "MANAGED (account and registered device required)"
+    } else if state.public_mode {
         "PUBLIC (new client_ids are automatically approved)"
     } else if state.auto_register_pending {
         "APPROVAL (new client_ids are registered as pending admin approval)"
@@ -241,6 +269,10 @@ async fn handle_root_help(State(state): State<AppState>) -> impl IntoResponse {
            POST /                                 Client sync endpoint (actions: get, update, delete, list)\n\
            GET  /health                           Server health check (JSON)\n\
            GET  /admin.html                       Admin web console\n\
+           GET  /admin/accounts                   List managed accounts (Bearer token required)\n\
+           POST /admin/accounts                   Create or adopt account (Bearer token required)\n\
+           GET/POST /admin/accounts/{{account_id}}/devices  List/register devices (Bearer token required)\n\
+           POST /admin/accounts/{{account_id}}/devices/{{device_id}}/revoke  Revoke device (Bearer token required)\n\
            GET  /admin/clients                    List clients (Bearer token required)\n\
            POST /admin/clients                    Pre-authorize client (Bearer token required)\n\
            POST /admin/clients/{{client_id}}/approve  Approve client (Bearer token required)\n\
@@ -257,10 +289,7 @@ async fn handle_root_help(State(state): State<AppState>) -> impl IntoResponse {
         mode = mode,
     );
 
-    (
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        body,
-    )
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body)
 }
 
 async fn handle_admin_html() -> impl IntoResponse {
@@ -306,7 +335,10 @@ async fn handle_health() -> impl IntoResponse {
     }))
 }
 
-async fn charge_ip_limit(limiter: Option<&RateLimiter>, client_ip: Option<ClientIp>) -> Option<Response> {
+async fn charge_ip_limit(
+    limiter: Option<&RateLimiter>,
+    client_ip: Option<ClientIp>,
+) -> Option<Response> {
     if let (Some(limiter), Some(ClientIp(ip))) = (limiter, client_ip) {
         if let Err(retry_after) = limiter.check_ip(ip).await {
             return Some(rate_limited_response(retry_after));
@@ -405,13 +437,14 @@ fn parse_binary_sync_request(body: &[u8]) -> Result<ParsedSyncRequest, Response>
             "Binary frame truncated before end of JSON metadata",
         ));
     }
-    let mut req: SyncRequest = serde_json::from_slice(&body[BINARY_HEADER_LEN..meta_end]).map_err(|e| {
-        error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_binary_frame",
-            format!("Invalid JSON metadata in binary frame: {e}"),
-        )
-    })?;
+    let mut req: SyncRequest =
+        serde_json::from_slice(&body[BINARY_HEADER_LEN..meta_end]).map_err(|e| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_binary_frame",
+                format!("Invalid JSON metadata in binary frame: {e}"),
+            )
+        })?;
     if req.encrypted.is_some() {
         return Err(error_response(
             StatusCode::BAD_REQUEST,
@@ -437,12 +470,7 @@ fn build_binary_frame_response(meta: serde_json::Value, encrypted: &[u8]) -> Res
     buf.extend_from_slice(&meta_len.to_be_bytes());
     buf.extend_from_slice(&meta_bytes);
     buf.extend_from_slice(encrypted);
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, BINARY_MIME)],
-        buf,
-    )
-        .into_response()
+    (StatusCode::OK, [(header::CONTENT_TYPE, BINARY_MIME)], buf).into_response()
 }
 
 async fn handle_sync(
@@ -485,7 +513,25 @@ async fn handle_sync(
 
     let mut res = match parsed {
         Ok(parsed_req) => {
-            handle_sync_inner(state, parsed_req, accepts_binary, limiter.as_ref(), client_ip).await
+            // The authorized operation must finish even if the HTTP caller disconnects.
+            tokio::spawn(async move {
+                handle_sync_inner(
+                    state,
+                    parsed_req,
+                    accepts_binary,
+                    limiter.as_ref(),
+                    client_ip,
+                )
+                .await
+            })
+            .await
+            .unwrap_or_else(|_| {
+                error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "Internal server error",
+                )
+            })
         }
         Err(err_res) => {
             if let Some(limit_res) = charge_ip_limit(limiter.as_ref(), client_ip).await {
@@ -567,7 +613,7 @@ fn verify_sync_request<'a>(
         ));
     }
     let now_secs = Utc::now().timestamp();
-    if (now_secs - timestamp).abs() > state.auth_window_secs {
+    if now_secs.abs_diff(timestamp) > state.auth_window_secs.max(0) as u64 {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -654,6 +700,44 @@ async fn handle_sync_inner(
         }
     };
     let req = &parsed.req;
+    // Account enrollment, revocation and legacy admin mutations take the write lock.
+    // Hold the read lock through the complete storage operation, including reads.
+    let _authorization = state.storage.authorization.read().await;
+    let access = match state
+        .storage
+        .device_access(&req.client_id, req.device_id.as_deref())
+        .await
+    {
+        Ok(access) => access,
+        Err(e) => {
+            tracing::error!("device authorization storage error: {e}");
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "Internal server error",
+            );
+        }
+    };
+    let permitted = match access {
+        DeviceAccess::Legacy => state.allow_legacy_clients,
+        DeviceAccess::Denied => false,
+        DeviceAccess::Active => match (&req.device_id, &req.device_signature) {
+            (Some(id), Some(sig)) => {
+                verify_device_signature(id, &req.client_id, &req.signature, sig).is_ok()
+            }
+            _ => false,
+        },
+    };
+    if !permitted {
+        if let Some(res) = charge_ip_limit(limiter, client_ip).await {
+            return res;
+        }
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "device_unauthorized",
+            "Register this browser device with the account administrator",
+        );
+    }
 
     if let Some(limiter) = limiter {
         if let Err(retry_after) = limiter.check_client(&req.client_id).await {
@@ -662,7 +746,7 @@ async fn handle_sync_inner(
     }
 
     // Optional in-memory nonce replay cache (disabled by default)
-    if state.enable_nonce_cache
+    if (state.enable_nonce_cache || access == DeviceAccess::Active)
         && !state
             .nonce_cache
             .check_and_insert(&req.client_id, nonce, now_secs, state.auth_window_secs)
@@ -678,7 +762,11 @@ async fn handle_sync_inner(
     // Check admin authorization for this client_id
     let status = match state
         .storage
-        .check_or_register_client(&req.client_id, state.auto_register_pending, state.public_mode)
+        .check_or_register_client(
+            &req.client_id,
+            state.auto_register_pending,
+            state.public_mode,
+        )
         .await
     {
         Ok(s) => s,
@@ -893,35 +981,37 @@ async fn handle_sync_inner(
             }
         }
         SyncAction::Delete => match req.slot {
-            Some(SlotParam::Index(slot)) => match state.storage.delete_slot(&req.client_id, slot).await {
-                Ok(true) => (
-                    StatusCode::OK,
-                    Json(json!({
-                        "ok": true,
-                        "action": "delete",
-                        "slot": slot,
-                    })),
-                )
-                    .into_response(),
-                Ok(false) => error_response(
-                    StatusCode::NOT_FOUND,
-                    "no_data",
-                    "No encrypted data stored for this client slot",
-                ),
-                Err(StorageError::SlotOutOfRange) => error_response(
-                    StatusCode::BAD_REQUEST,
-                    "slot_out_of_range",
-                    "Requested slot index exceeds maximum allowed",
-                ),
-                Err(e) => {
-                    tracing::error!("storage error deleting slot: {e}");
-                    error_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal_error",
-                        "Internal server error",
+            Some(SlotParam::Index(slot)) => {
+                match state.storage.delete_slot(&req.client_id, slot).await {
+                    Ok(true) => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "action": "delete",
+                            "slot": slot,
+                        })),
                     )
+                        .into_response(),
+                    Ok(false) => error_response(
+                        StatusCode::NOT_FOUND,
+                        "no_data",
+                        "No encrypted data stored for this client slot",
+                    ),
+                    Err(StorageError::SlotOutOfRange) => error_response(
+                        StatusCode::BAD_REQUEST,
+                        "slot_out_of_range",
+                        "Requested slot index exceeds maximum allowed",
+                    ),
+                    Err(e) => {
+                        tracing::error!("storage error deleting slot: {e}");
+                        error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "Internal server error",
+                        )
+                    }
                 }
-            },
+            }
             Some(SlotParam::All) => match state.storage.delete_client(&req.client_id).await {
                 Ok(true) => (
                     StatusCode::OK,
@@ -1011,7 +1101,113 @@ async fn admin_auth_middleware(
         );
     }
 
-    next.run(req).await
+    // Keep the exclusive authorization lock until an administrative mutation commits,
+    // even when a caller disconnects while a SQLite operation is running.
+    if req.method() == axum::http::Method::GET {
+        return next.run(req).await;
+    }
+    tokio::spawn(async move {
+        let _authorization = state.storage.authorization.write().await;
+        next.run(req).await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "Internal server error",
+        )
+    })
+}
+
+#[derive(Deserialize)]
+struct RegisterDeviceRequest {
+    device_id: String,
+    label: Option<String>,
+}
+
+fn account_error(error: StorageError) -> Response {
+    match error {
+        StorageError::InvalidClientId => error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_public_key",
+            "Expected a lowercase 64-character hexadecimal public key",
+        ),
+        StorageError::AccountNotFound | StorageError::DeviceNotFound => error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Account or device not found",
+        ),
+        StorageError::DeviceRevoked => error_response(
+            StatusCode::CONFLICT,
+            "device_revoked",
+            "A revoked device key cannot be registered again",
+        ),
+        e => {
+            tracing::error!("account management error: {e}");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "Internal server error",
+            )
+        }
+    }
+}
+
+async fn admin_create_account(
+    State(state): State<AppState>,
+    Json(body): Json<AdminPreauthRequest>,
+) -> Response {
+    match state
+        .storage
+        .create_account(&body.client_id, body.label)
+        .await
+    {
+        Ok(account) => Json(json!({"ok": true, "account": account})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+async fn admin_list_accounts(State(state): State<AppState>) -> Response {
+    match state.storage.list_accounts().await {
+        Ok(accounts) => Json(json!({"ok": true, "accounts": accounts})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+async fn admin_register_device(
+    State(state): State<AppState>,
+    Path(account_id): Path<String>,
+    Json(body): Json<RegisterDeviceRequest>,
+) -> Response {
+    match state
+        .storage
+        .register_device(&account_id, &body.device_id, body.label)
+        .await
+    {
+        Ok(device) => Json(json!({"ok": true, "device": device})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+async fn admin_list_devices(
+    State(state): State<AppState>,
+    Path(account_id): Path<String>,
+) -> Response {
+    match state.storage.list_devices(&account_id).await {
+        Ok(devices) => Json(json!({"ok": true, "devices": devices})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+async fn admin_revoke_device(
+    State(state): State<AppState>,
+    Path((account_id, device_id)): Path<(String, String)>,
+) -> Response {
+    match state.storage.revoke_device(&account_id, &device_id).await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => account_error(e),
+    }
 }
 
 async fn admin_list_clients(
@@ -1133,7 +1329,11 @@ async fn admin_update_client(
     Path(client_id): Path<String>,
     Json(body): Json<AdminUpdateClientRequest>,
 ) -> Response {
-    match state.storage.update_client_label(&client_id, body.label).await {
+    match state
+        .storage
+        .update_client_label(&client_id, body.label)
+        .await
+    {
         Ok(record) => (
             StatusCode::OK,
             Json(json!({
@@ -1185,6 +1385,11 @@ async fn admin_delete_client(
             StatusCode::BAD_REQUEST,
             "invalid_client_id",
             "client_id must be a 64-character lowercase hex string",
+        ),
+        Err(StorageError::ManagedAccount) => error_response(
+            StatusCode::CONFLICT,
+            "managed_account",
+            "Managed accounts cannot be deleted through the legacy client API",
         ),
         Err(e) => {
             tracing::error!("admin delete error: {e}");

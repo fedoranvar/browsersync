@@ -328,6 +328,23 @@ pub fn verify_request_signature_bytes(
         .map_err(|_| CryptoError::InvalidSignature)
 }
 
+/// A registered installation signs the already verified account signature. The account
+/// signature commits the action, namespace, slot, version, time, nonce and ciphertext.
+pub fn verify_device_signature(
+    device_id: &str,
+    client_id: &str,
+    account_signature: &str,
+    signature: &str,
+) -> Result<(), CryptoError> {
+    if !validate_client_id(device_id) || !is_lowercase_hex(signature, SIGNATURE_HEX_LEN) {
+        return Err(CryptoError::InvalidSignature);
+    }
+    let message = format!("browsersync-device-v1:{client_id}:{account_signature}");
+    UnparsedPublicKey::new(&ED25519, hex_decode(device_id)?)
+        .verify(message.as_bytes(), &hex_decode(signature)?)
+        .map_err(|_| CryptoError::InvalidSignature)
+}
+
 /// Verify an Ed25519 request signature against `client_id` (the 32-byte Ed25519 public key).
 pub fn verify_request_signature(
     client_id: &str,
@@ -423,9 +440,7 @@ pub fn decrypt_payload(
 }
 
 pub fn is_lowercase_hex(s: &str, expected_len: usize) -> bool {
-    s.len() == expected_len
-        && s.bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == expected_len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Validate that `client_id` is exactly 64 lowercase hex characters (256-bit Ed25519 public key).
@@ -469,7 +484,10 @@ pub fn encode_encrypted_blob(raw: &[u8]) -> String {
 
 /// Validate that an opaque encrypted blob is valid base64 and has at least
 /// `NONCE_LEN + TAG_LEN` (40) decoded bytes and does not exceed `max_decoded_bytes`.
-pub fn validate_encrypted_blob(encoded: &str, max_decoded_bytes: usize) -> Result<usize, CryptoError> {
+pub fn validate_encrypted_blob(
+    encoded: &str,
+    max_decoded_bytes: usize,
+) -> Result<usize, CryptoError> {
     decode_and_validate_encrypted_blob(encoded, max_decoded_bytes).map(|raw| raw.len())
 }
 

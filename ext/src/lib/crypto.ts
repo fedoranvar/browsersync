@@ -322,3 +322,20 @@ export function signSyncRequest(params: {
   const sig = ed25519.sign(utf8ToBytes(message), params.skAuth);
   return bytesToHex(sig);
 }
+
+/** Each browser installation has a locally generated, independent Ed25519 seed. */
+export function devicePublicKey(seedHex: string): string {
+  if (!isValidRootKey(seedHex)) throw new Error('Invalid device key');
+  return bytesToHex(ed25519.getPublicKey(hexToBytes(seedHex)));
+}
+
+export function signDeviceRequest(
+  params: Parameters<typeof signSyncRequest>[0],
+  deviceSeed?: string,
+): { signature: string; device_id?: string; device_signature?: string } {
+  const signature = signSyncRequest(params);
+  if (!deviceSeed) return { signature };
+  const device_id = devicePublicKey(deviceSeed);
+  const message = utf8ToBytes(`browsersync-device-v1:${params.clientId}:${signature}`);
+  return { signature, device_id, device_signature: bytesToHex(ed25519.sign(message, hexToBytes(deviceSeed))) };
+}

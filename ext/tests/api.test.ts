@@ -390,3 +390,42 @@ describe('CloudCookieClient rollback protection', () => {
     }
   });
 });
+
+describe('registered BrowserSync installation', () => {
+  it('signs JSON and binary requests with the independent device key', async () => {
+    const { devicePublicKey, signDeviceRequest } = await import('../src/lib/crypto');
+    const seed = TEST_ROOT_KEY_B;
+    const client = new CloudCookieClient('https://managed.example.test', TEST_ROOT_KEY_A, createMemoryVersionStore(), seed);
+    const keys = deriveKeys(TEST_ROOT_KEY_A);
+    let checked = 0;
+    await withMockFetch((req) => {
+      assert.equal(req.device_id, devicePublicKey(seed));
+      assert.notEqual(req.device_id, keys.clientId);
+      assert.equal(typeof req.device_signature, 'string');
+      const params = {
+        skAuth: keys.skAuth,
+        action: req.action as 'list' | 'update',
+        clientId: keys.clientId,
+        slot: req.action === 'list' ? '-' as const : 1,
+        expectedVersion: req.action === 'update' ? 0 : undefined,
+        timestamp: req.timestamp as number,
+        nonce: req.nonce as string,
+        encryptedBytes: typeof req.encrypted === 'string' ? Uint8Array.from(Buffer.from(req.encrypted, 'base64')) : undefined,
+      };
+      const expected = signDeviceRequest(params, seed);
+      assert.equal(req.signature, expected.signature);
+      assert.equal(req.device_signature, expected.device_signature);
+      checked++;
+      return { ok: true, action: req.action, client_id: keys.clientId, slots: [], slot: 1, version: 1, updated_at: '2026-01-01T00:00:00Z' };
+    }, async () => {
+      await client.listSlots();
+      await client.updateSlot(1, 0, { synthetic: true });
+    });
+    assert.equal(checked, 2);
+  });
+
+  it('refuses cleartext HTTP for a registered device outside loopback', async () => {
+    const client = new CloudCookieClient('http://managed.example.test', TEST_ROOT_KEY_A, undefined, TEST_ROOT_KEY_B);
+    await assert.rejects(client.listSlots(), (err: unknown) => err instanceof ApiError && err.code === 'tls_required');
+  });
+});

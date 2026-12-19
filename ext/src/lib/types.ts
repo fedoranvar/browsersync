@@ -39,6 +39,7 @@ export interface LocalState {
   last_bookmarks_count: number | null;
   last_bookmarks_folder_count: number | null;
   local_storage_domains: string[];
+  local_storage_scope: string | null;
   local_storage_cache: Record<string, LocalStorageCacheEntry>;
 }
 
@@ -68,6 +69,7 @@ export const DEFAULT_LOCAL_STATE: LocalState = {
   last_bookmarks_count: null,
   last_bookmarks_folder_count: null,
   local_storage_domains: [],
+  local_storage_scope: null,
   local_storage_cache: {},
 };
 

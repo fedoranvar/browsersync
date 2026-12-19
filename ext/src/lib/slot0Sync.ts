@@ -11,6 +11,7 @@ import type { Slot0Payload } from './types';
 
 export const SYNC_SLOT0_VERSIONS_KEY = 'slot0_versions';
 const LOCAL_STORAGE_DOMAINS_KEY = 'local_storage_domains';
+const LOCAL_STORAGE_SCOPE_KEY = 'local_storage_scope';
 
 const defaultLocalStorageAdapter: CacheStorageAdapter = {
   async get(key: string) {
@@ -140,9 +141,11 @@ export async function syncSlot0WithClient(
 
   const nextDomains = meta.local_storage_domains ?? [];
   const storedDomainsRes = await localStorage.get(LOCAL_STORAGE_DOMAINS_KEY);
-  const domainsChanged = !stringArraysEqual(storedDomainsRes[LOCAL_STORAGE_DOMAINS_KEY], nextDomains);
+  const scope = makeCacheScopeKey(client.serverUrl, client.clientId);
+  const storedScope = await localStorage.get(LOCAL_STORAGE_SCOPE_KEY);
+  const domainsChanged = storedScope[LOCAL_STORAGE_SCOPE_KEY] !== scope || !stringArraysEqual(storedDomainsRes[LOCAL_STORAGE_DOMAINS_KEY], nextDomains);
   if (domainsChanged) {
-    await localStorage.set({ [LOCAL_STORAGE_DOMAINS_KEY]: nextDomains });
+    await localStorage.set({ [LOCAL_STORAGE_DOMAINS_KEY]: nextDomains, [LOCAL_STORAGE_SCOPE_KEY]: scope });
   }
 
   await recordSyncedSlot0Version(client.serverUrl, client.clientId, version, syncStorage);

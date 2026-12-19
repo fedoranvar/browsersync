@@ -26,13 +26,20 @@ async fn main() {
             cfg.max_client_storage_bytes,
         )
         .unwrap_or_else(|e| {
-            tracing::error!("Failed to initialize storage at {}: {e}", cfg.data_dir.display());
+            tracing::error!(
+                "Failed to initialize storage at {}: {e}",
+                cfg.data_dir.display()
+            );
             std::process::exit(1);
         }),
     );
 
     let admin_token = match cfg.admin_token {
         Some(t) if !t.trim().is_empty() => t,
+        _ if !cfg.allow_legacy_clients => {
+            tracing::error!("Set CLOUDCOOKIE_ADMIN_TOKEN for managed account administration");
+            std::process::exit(1);
+        }
         _ => {
             let generated = generate_random_token().expect("failed to generate admin token");
             tracing::warn!(
@@ -57,21 +64,29 @@ async fn main() {
         max_body_bytes: cfg.max_body_bytes,
         auth_window_secs: cfg.auth_window_secs,
         enable_nonce_cache: cfg.enable_nonce_cache,
+        allow_legacy_clients: cfg.allow_legacy_clients,
         nonce_cache: NonceCache::new(),
     };
 
-    if cfg.public_mode {
+    if !cfg.allow_legacy_clients {
+        tracing::info!("Managed account and registered device required");
+    } else if cfg.public_mode {
         tracing::info!("PUBLIC mode enabled: new client_ids will be automatically approved");
     } else if !auto_register_pending {
         tracing::info!("PRIVATE mode enabled: new client_id registration is disabled");
     } else {
-        tracing::info!("APPROVAL mode enabled: new client_ids will be registered as pending admin approval");
+        tracing::info!(
+            "APPROVAL mode enabled: new client_ids will be registered as pending admin approval"
+        );
     }
 
     let trusted_proxies = parse_trusted_proxies(&cfg.trusted_proxies)
         .expect("invalid --trusted-proxy / CLOUDCOOKIE_TRUSTED_PROXIES value");
     if !trusted_proxies.is_empty() {
-        tracing::info!("Trusted reverse proxies configured: {} entries", trusted_proxies.len());
+        tracing::info!(
+            "Trusted reverse proxies configured: {} entries",
+            trusted_proxies.len()
+        );
     }
 
     let app = build_router_with_trusted_proxies(state, cfg.rate_limit_per_min, trusted_proxies);

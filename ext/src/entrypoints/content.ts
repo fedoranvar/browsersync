@@ -1,6 +1,7 @@
 import browser from 'webextension-polyfill';
 import {
   isDomainInLocalStorageWhitelist,
+  localStorageCacheKey,
   mergeCollectedLocalStorage,
 } from '../lib/localStorageSync';
 import type { LocalStorageCacheEntry } from '../lib/types';
@@ -37,19 +38,20 @@ export default defineContentScript({
     if (!host) return;
 
     let whitelisted = false;
+    let scope: string | null = null;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let syncQueue: Promise<void> = Promise.resolve();
 
     const syncNow = (): Promise<void> => {
       syncQueue = syncQueue
         .then(async () => {
-          if (!whitelisted) return;
+          const activeScope = scope;
+          if (!whitelisted || !activeScope) return;
+          const key = localStorageCacheKey(activeScope);
+          const stored = await browser.storage.local.get([key, 'using_slot_scope', 'local_storage_scope']);
+          if (stored.using_slot_scope !== activeScope || stored.local_storage_scope !== activeScope || scope !== activeScope) return;
           const rawData = readWindowLocalStorage();
-          const stored = await browser.storage.local.get(['local_storage_cache']);
-          const cache =
-            stored.local_storage_cache && typeof stored.local_storage_cache === 'object'
-              ? (stored.local_storage_cache as Record<string, LocalStorageCacheEntry>)
-              : {};
+          const cache = (stored[key] ?? {}) as Record<string, LocalStorageCacheEntry>;
           const prev = Object.prototype.hasOwnProperty.call(cache, host) ? cache[host] : undefined;
 
           if (!prev && Object.keys(rawData).length === 0) {
@@ -62,7 +64,7 @@ export default defineContentScript({
           }
 
           await browser.storage.local.set({
-            local_storage_cache: {
+            [key]: {
               ...cache,
               [host]: next,
             },
@@ -88,12 +90,14 @@ export default defineContentScript({
       }
     };
 
-    const updateWhitelistState = (domains: unknown) => {
+    const updateWhitelistState = (domains: unknown, activeScope: unknown, whitelistScope: unknown) => {
       const list = Array.isArray(domains)
         ? domains.filter((d): d is string => typeof d === 'string')
         : [];
-      const nextWhitelisted = isDomainInLocalStorageWhitelist(host, list);
-      if (nextWhitelisted === whitelisted) return;
+      const nextScope = typeof activeScope === 'string' && activeScope === whitelistScope ? activeScope : null;
+      const nextWhitelisted = nextScope !== null && isDomainInLocalStorageWhitelist(host, list);
+      if (nextWhitelisted === whitelisted && nextScope === scope) return;
+      scope = nextScope;
       whitelisted = nextWhitelisted;
       if (whitelisted) {
         void syncNow();
@@ -103,17 +107,14 @@ export default defineContentScript({
       }
     };
 
-    void browser.storage.local
-      .get(['local_storage_domains'])
-      .then((res) => {
-        updateWhitelistState(res.local_storage_domains);
-      })
+    const refreshWhitelist = () => browser.storage.local
+      .get(['local_storage_domains', 'using_slot_scope', 'local_storage_scope'])
+      .then((res) => updateWhitelistState(res.local_storage_domains, res.using_slot_scope, res.local_storage_scope))
       .catch(() => {});
-
+    void refreshWhitelist();
     browser.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== 'local') return;
-      if (changes.local_storage_domains) {
-        updateWhitelistState(changes.local_storage_domains.newValue);
+      if (areaName === 'local' && (changes.local_storage_domains || changes.using_slot_scope || changes.local_storage_scope)) {
+        void refreshWhitelist();
       }
     });
 
